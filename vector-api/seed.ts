@@ -1,75 +1,44 @@
 import { Index } from '@upstash/vector'
 import csv from 'csv-parser'
 import fs from 'fs'
-import { Transform } from 'stream'
-import "dotenv/config"
+import 'dotenv/config'
 
 const index = new Index({
-  url: process.env.VECTOR_URL,
-  token: process.env.VECTOR_TOKEN,
+  url: process.env.VECTOR_URL!,
+  token: process.env.VECTOR_TOKEN!,
 })
 
 interface Row {
   text: string
 }
 
-function createLineRangeStream(startLine: number, endLine: number) {
-  let currentLine = 0
-  return new Transform({
-    transform(chunk, _, callback) {
-      if (currentLine >= startLine && currentLine < endLine) {
-        this.push(chunk)
-      }
-      currentLine++
-      if (currentLine >= endLine) {
-        this.push(null)
-      }
-      callback()
-    },
-    objectMode: true,
-  })
-}
-
-async function parseCSV(
-  filePath: string,
-  startLine: number,
-  endLine: number
-): Promise<Row[]> {
-  return new Promise((resolve, reject) => {
-    const rows: Row[] = []
-
-    fs.createReadStream(filePath)
-      .pipe(csv({ separator: ',' }))
-      .pipe(createLineRangeStream(startLine, endLine))
-      .on('data', (row) => {
-        rows.push(row)
-      })
-      .on('error', (error) => {
-        reject(error)
-      })
-      .on('end', () => {
-        resolve(rows)
-      })
-  })
-}
-
 const STEP = 30
 
-const seed = async () => {
-  for (let i = 0; i < 1464; i += STEP) {
-    const start = i
-    const end = i + STEP
+async function seed() {
+  let batch: { id: number; data: string; metadata: { text: string } }[] = []
+  let currentId = 0
 
-    const data = await parseCSV('training_data.csv', start, end)
+  const stream = fs.createReadStream('training_data.csv').pipe(csv({ separator: ',' }))
 
-    const formatted = data.map((row, batchIndex) => ({
+  for await (const row of stream as AsyncIterable<Row>) {
+    batch.push({
+      id: currentId++,
       data: row.text,
-      id: i + batchIndex,
       metadata: { text: row.text },
-    }))
+    })
 
-    await index.upsert(formatted)
+    if (batch.length === STEP) {
+      await index.upsert(batch)
+      console.log(`Upserted up to ID ${currentId}`)
+      batch = []
+    }
+  }
+
+  // Upsert any remaining rows in the final partial batch
+  if (batch.length > 0) {
+    await index.upsert(batch)
+    console.log(`Upserted final batch up to ID ${currentId}`)
   }
 }
 
-seed()
+seed().catch(console.error)
